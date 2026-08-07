@@ -1,0 +1,5 @@
+#!/bin/sh
+# Start the long-lived roaster bridge daemon.
+#   ./bridge --simulate   test with no hardware
+#   ./bridge              talk to the real roaster on /dev/cu.usbserial-0001
+exec "$(dirname "$0")/.venv/bin/python" -m artisan_mcp.daemon "$@"

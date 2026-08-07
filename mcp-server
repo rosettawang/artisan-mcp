@@ -1,0 +1,3 @@
+#!/bin/sh
+# stdio MCP server. Registered in .mcp.json; not usually run by hand.
+exec "$(dirname "$0")/.venv/bin/python" -m artisan_mcp.mcp_server "$@"

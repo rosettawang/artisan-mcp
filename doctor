@@ -1,0 +1,5 @@
+#!/bin/sh
+# Diagnose the roaster serial connection.
+#   ./doctor                          check the default port
+#   ./doctor /dev/cu.usbserial-XXXX   check a specific port
+exec "$(dirname "$0")/.venv/bin/python" -m artisan_mcp.doctor "$@"
