@@ -17,6 +17,19 @@ write from Artisan and a write from the bridge must never be confusable when
 reading the capture back.
 """
 
+#
+# LICENSE
+# This file is part of artisan-mcp. It is free software: you can redistribute it
+# and/or modify it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See the LICENSE file.
+#
+# AGPLv3 rather than a permissive licence because this work derives from Artisan
+# (artisan-roaster-scope/artisan), which is AGPLv3 -- see protocol.py, whose
+# framing is taken from artisanlib/kaleido.py.
+#
+
+
 from __future__ import annotations
 
 import json

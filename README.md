@@ -1,5 +1,13 @@
 # artisan-mcp
 
+**Licence: AGPL-3.0.** Not a choice — this work derives from
+[Artisan](https://github.com/artisan-roaster-scope/artisan), which is AGPLv3.
+`artisan_mcp/protocol.py` reimplements the Kaleido framing read out of
+`artisanlib/kaleido.py`, so the whole thing inherits that licence. If you run a
+modified version where others interact with it over a network, AGPL §13 obliges
+you to offer them the source.
+
+
 An MCP server that lets Claude read a live roast and drive the heater, fan and
 drum on a Kaleido roaster, while Artisan keeps recording the profile as usual.
 
@@ -197,3 +205,24 @@ so the relay is tested against the same frame sequence the real app produces.
   against reality before trusting them.
 - No profile following or automatic roast curve targeting. Claude decides what to
   do from `roast_status`; the bridge only carries out single bounded changes.
+
+## Attribution
+
+The Kaleido wire protocol in `artisan_mcp/protocol.py` — the `{[TAG VALUE]}`
+request framing, the `{<sid>,<var>:<value>}` response format, the int/str/float
+variable classes and the roast-event bits in `sid` — was derived by reading
+`artisanlib/kaleido.py` in [Artisan](https://github.com/artisan-roaster-scope/artisan)
+v4.2.x, © the Artisan team, maintained by Marko Luther. Artisan is AGPLv3 and so
+is this.
+
+Nothing here is endorsed by or affiliated with the Artisan project, and no code
+was copied verbatim: the framing was reimplemented from reading it, and the tests
+pin the exact byte sequences so the two cannot drift silently.
+
+## Scope, honestly
+
+This was written for **one** roastery and **one** machine — a Kaleido reporting
+`sid=0`, no `SN`, no `HS`, and a temperature unit it will not report. Several
+design decisions follow from those facts and are wrong for other machines. It has
+driven that roaster read-only; **no write has ever been sent to physical
+hardware.** Treat it as a worked example rather than a product.

@@ -9,6 +9,19 @@ Responses (machine -> controller):  ``{<sid>[,<var>:<value>]*}``
 1=CHARGE 2=TP 3=DRY END 4=FC START 5=FC END 6=SC START 7=SC END 8=DROP 9=COOL
 """
 
+#
+# LICENSE
+# This file is part of artisan-mcp. It is free software: you can redistribute it
+# and/or modify it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version. See the LICENSE file.
+#
+# AGPLv3 rather than a permissive licence because this work derives from Artisan
+# (artisan-roaster-scope/artisan), which is AGPLv3 -- see protocol.py, whose
+# framing is taken from artisanlib/kaleido.py.
+#
+
+
 from __future__ import annotations
 
 import re
