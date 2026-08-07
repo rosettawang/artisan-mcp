@@ -21,6 +21,27 @@ Three properties are deliberate, not incidental:
 
 Everything the bridge does is appended to `~/.artisan-mcp/audit.log`.
 
+## Wire capture
+
+Every frame in both directions is appended to `~/.artisan-mcp/frames.jsonl`, one
+JSON object per line, tagged with who sent it:
+
+```
+{"t":1786…,"mono":12.34,"dir":"out","source":"artisan","frame":"{[RD A0]}"}
+{"t":1786…,"mono":12.36,"dir":"in","source":"machine","frame":"{0,BT:210.5,AH:1}"}
+{"t":1786…,"mono":98.10,"dir":"out","source":"bridge","frame":"{[AH 0]}"}
+```
+
+`source` is the whole point. Every roast on this machine dies in a 160–169 °C
+band with `AH` going to 0, and the capture is what distinguishes *Artisan sent
+`{[AH 0]}`* from *the machine volunteered `AH:0`* — which decides whether the cut
+is overridable in software at all. See `specs/heat-cutoff-override.html`.
+
+Capped at 32 MB with one rollover to `frames.jsonl.1`; a 20-minute roast is a few
+thousand lines. Disable with `--no-frame-log`. Capture failures are swallowed and
+counted, never raised — a full disk must not interrupt a roast. `roast_status`
+reports `frame_capture` so you can confirm it is recording before you charge.
+
 ## How it works
 
 Artisan can reach a Kaleido machine over serial *or* over WebSocket — device 138
