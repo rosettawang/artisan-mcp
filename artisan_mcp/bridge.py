@@ -36,6 +36,7 @@ from typing import Any, Final
 from . import protocol
 from .roaster import MachineLink
 from .safety import Guard
+from .slide import PlanSlide
 
 _log: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -81,6 +82,9 @@ class Bridge:
         self._pending_mark: str | None = None
         self._last_event_flag: str | None = None
 
+        # Artisan's followed-curve targets, and how far the plan is slid later.
+        self.slide = PlanSlide()
+
     # ---- lifecycle --------------------------------------------------------
 
     async def start(self) -> None:
@@ -103,6 +107,9 @@ class Bridge:
         peer_path = getattr(getattr(websocket, 'request', None), 'path', '/')
         _log.info('Artisan connected on %s', peer_path)
         self._artisan_connected = True
+        if self.slide.delay:
+            self.guard.audit('slide_reset', {'reason': 'Artisan reconnected', 'delay_s': self.slide.delay})
+        self.slide.reset()          # a new connection is a new roast as far as the plan goes
         try:
             async for message in websocket:
                 self._artisan_seen_at = time.time()
@@ -126,6 +133,17 @@ class Bridge:
             # Artisan drove the actuator itself (slider, button, its own PID).
             if tag in protocol.WRITABLE and value is not None:
                 self.guard.audit('artisan_write', {'var': tag, 'value': value})
+            if tag == 'TS' and value is not None:
+                try:
+                    wanted = float(value)
+                except ValueError:
+                    wanted = None
+                if wanted is not None:
+                    now = time.time()
+                    self.slide.record(now, wanted)
+                    sent = self.slide.target(now, wanted)
+                    if sent != wanted:
+                        frame = protocol.encode_request('TS', round(sent, 1))
 
         response = await self.link.request(frame, timeout=1.2, source='artisan')
         self._frames_relayed += 1
@@ -271,6 +289,25 @@ class Bridge:
         return {'ok': ok, 'actions': results,
                 'note': 'Heater off and fan open. Verify on the machine panel -- do not trust this alone.'}
 
+    def slide_to_bean_temp(self) -> dict[str, Any]:
+        """Slide Artisan's followed curve later so its target is the beans' temperature now.
+        Gated like a write: it changes what the machine is told to aim for."""
+        if not self.guard.armed:
+            return {'ok': False, 'error': 'not armed: sliding the plan changes the machine target'}
+        bt = self.state.get('BT')
+        if not isinstance(bt, (int, float)):
+            return {'ok': False, 'error': 'no bean temperature from the machine yet'}
+        result = self.slide.slide_to(time.time(), float(bt))
+        self.guard.audit('slide', result)
+        return result
+
+    def slide_clear(self) -> dict[str, Any]:
+        before = self.slide.delay
+        self.slide.delay = 0.0
+        self.slide.hold = None
+        self.guard.audit('slide_clear', {'previous_delay_s': before})
+        return {'ok': True, 'previous_delay_s': round(before, 1)}
+
     def mark_event(self, event: str) -> dict[str, Any]:
         """Queue a roast event for Artisan to pick up on its next poll.
 
@@ -294,6 +331,8 @@ class Bridge:
                 'connected': self.link.connected,
                 'endpoint': f'ws://{self.host}:{self.port}/{self.path}',
             },
+            'slide': {'delay_s': round(self.slide.delay, 1), 'holding_at': self.slide.hold,
+                      'note': 'Artisan\'s screen does not show this slide'},
             'artisan': {
                 'connected': self._artisan_connected,
                 'last_frame_age_s': round(time.time() - self._artisan_seen_at, 1) if self._artisan_seen_at else None,

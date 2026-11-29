@@ -111,6 +111,10 @@ class ControlServer:
                 return await b.probe()
             if op == 'emergency_stop':
                 return await b.emergency_stop()
+            if op == 'slide_to_bean_temp':
+                return b.slide_to_bean_temp()
+            if op == 'slide_clear':
+                return b.slide_clear()
             if op == 'mark_event':
                 return b.mark_event(str(request['event']))
             if op == 'sim_charge':
