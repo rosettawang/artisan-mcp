@@ -128,6 +128,13 @@ class Guard:
         if not self.armed:
             return Decision(False, 'control is disarmed -- call roaster_arm first')
 
+        if var == 'TS' and not state.get('_unit_known'):
+            return Decision(
+                False,
+                'the machine\'s temperature unit is not known yet, so a setpoint cannot be '
+                'checked (is 300 Celsius or Fahrenheit?). Connect Artisan first; it sends TU.',
+            )
+
         lo, hi = protocol.WRITABLE[var]
         if not lo <= value <= hi:
             return Decision(False, f'{var}={value:g} is outside the protocol range {lo:g}..{hi:g}')
@@ -166,6 +173,10 @@ class Guard:
                 return Decision(False, f'BT {bt:g}C is at or above limits.bt_ceiling_c ({self.limits.bt_ceiling_c:g}C); refusing to add heat')
             if step > 0 and et is not None and et >= self.limits.et_ceiling_c:
                 return Decision(False, f'ET {et:g}C is at or above limits.et_ceiling_c ({self.limits.et_ceiling_c:g}C); refusing to add heat')
+
+        if var == 'TS' and value > self.limits.bt_ceiling_c:
+            return Decision(False, f'setpoint {value:.1f}C is above limits.bt_ceiling_c '
+                                   f'({self.limits.bt_ceiling_c:g}C); the machine PID would heat past it')
 
         if var == 'FC' and value < self.limits.fan_min and hp > self.limits.fan_interlock_heater:
             return Decision(

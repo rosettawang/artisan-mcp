@@ -217,6 +217,19 @@ async def emergency_stop() -> dict[str, Any]:
     return await _call('emergency_stop')
 
 
+@server.tool()
+async def set_cooling(on: bool) -> dict[str, Any]:
+    """Switch the cooling tray (where the beans go after DROP) on or off.
+
+    Off works even while disarmed and also stops the drum fan when the burner
+    is idle. On needs arming. The bridge switches the tray off by itself 5 min
+    after every DROP (owner rule, Dec 19, 2026).
+    """
+    if on:
+        return await _call('write', var='CS', value=1)
+    return await _call('cooling_off')
+
+
 # ---------------------------------------------------------------------------
 # Roast events
 # ---------------------------------------------------------------------------

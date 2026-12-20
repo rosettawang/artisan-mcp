@@ -41,7 +41,10 @@ from .slide import PlanSlide
 _log: Final[logging.Logger] = logging.getLogger(__name__)
 
 # Vars worth remembering from every machine response.
-_TRACKED: Final[tuple[str, ...]] = ('BT', 'ET', 'AT', 'TS', 'HP', 'FC', 'RC', 'AH', 'HS', 'SN', 'TU')
+_TRACKED: Final[tuple[str, ...]] = ('BT', 'ET', 'AT', 'TS', 'HP', 'FC', 'RC', 'AH', 'HS', 'CS', 'SN', 'TU')
+
+
+COOL_AUTO_OFF_S: Final[float] = 300.0
 
 
 def to_celsius(value: float, unit: str) -> float:
@@ -72,6 +75,15 @@ class Bridge:
         self._artisan_seen_at = 0.0
         self._frames_relayed = 0
         self._injected = 0
+        self.heating_switch: dict[str, Any] | None = None   # last HS Artisan sent
+        self.last_stop: dict[str, Any] | None = None        # last emergency_stop, and what it overrode
+        # Cooling-tray auto-off. Owner, Dec 19, 2026: after every DROP the tray gets
+        # about 5 minutes of cooling, then it is switched off -- mid-roast or not.
+        # DROP (Artisan's EV 8) or the tray reported/turned on starts the clock.
+        self.cool_auto_off_s: float = COOL_AUTO_OFF_S
+        self._cool_started: float | None = None
+        self.last_cool_off: dict[str, Any] | None = None
+        self._cool_task: Any = None
         self._server: Any = None
 
         # (monotonic_time, BT, ET) samples for rate-of-rise, ~10 min at 1Hz.
@@ -92,9 +104,13 @@ class Bridge:
 
         await self.link.start()
         self._server = await serve(self._handle_artisan, self.host, self.port)
+        self._cool_task = asyncio.create_task(self._cooling_watch())
         _log.info('bridge listening on ws://%s:%s/%s -> %s', self.host, self.port, self.path, self.link.name)
 
     async def stop(self) -> None:
+        if self._cool_task is not None:
+            self._cool_task.cancel()
+            self._cool_task = None
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -130,6 +146,9 @@ class Bridge:
             tag, value = parsed
             if tag == 'TU' and value in ('C', 'F'):
                 self.unit = value
+            if tag == 'HS' and value is not None:
+                self.heating_switch = {'value': value, 'at': time.time()}
+            self._cooling_note(tag, value)
             # Artisan drove the actuator itself (slider, button, its own PID).
             if tag in protocol.WRITABLE and value is not None:
                 self.guard.audit('artisan_write', {'var': tag, 'value': value})
@@ -187,6 +206,10 @@ class Bridge:
         for var in _TRACKED:
             if var in decoded:
                 self.state[var] = decoded[var]
+        if 'CS' in decoded:
+            self._cooling_note('CS', str(decoded['CS']))
+        if 'EV' in decoded:
+            self._cooling_note('EV', str(decoded['EV']))
         if 'TU' in decoded and decoded['TU'] in ('C', 'F'):
             self.unit = str(decoded['TU'])
 
@@ -224,7 +247,12 @@ class Bridge:
 
     async def write(self, var: str, value: float) -> dict[str, Any]:
         """Guard-checked actuator write, injected between Artisan's polls."""
-        decision = self.guard.check(var, value, self.celsius_state())
+        # The guard's ranges and ceilings are in Celsius. TS is a temperature in the
+        # machine's own unit, so convert it before checking -- otherwise a Fahrenheit
+        # machine has every setpoint above 300 F refused as "outside 0..300" (hit on
+        # Nov 29, 2026, asking for 337 F). The frame still carries the original value.
+        checked = to_celsius(float(value), self.unit) if var == 'TS' and self.unit else value
+        decision = self.guard.check(var, checked, self.celsius_state())
         if not decision.allowed:
             self.guard.audit('write_refused', {'var': var, 'value': value, 'reason': decision.reason})
             return {'ok': False, 'error': decision.reason, 'var': var, 'requested': value}
@@ -277,7 +305,11 @@ class Bridge:
 
     async def emergency_stop(self) -> dict[str, Any]:
         """Heater to zero, fan wide open. Bypasses arming; always permitted."""
-        self.guard.audit('emergency_stop', {})
+        # What the stop is about to override. Nothing restores these by itself: on
+        # Nov 29, 2026 the fan sat at 100 % for 32 minutes after a stop and the beans
+        # fell behind the curve. Whoever hands the heat back puts the fan back from here.
+        before = {k: self.state.get(k) for k in ('AH', 'HP', 'FC', 'TS')}
+        self.guard.audit('emergency_stop', {'before': before})
         results = []
         for var, value in (('AH', 0), ('HP', 0), ('FC', 100)):
             frame = protocol.encode_request(var, value)
@@ -286,8 +318,60 @@ class Bridge:
                 self._ingest(response)
             results.append({'var': var, 'value': value, 'acknowledged': response is not None})
         ok = all(r['acknowledged'] for r in results)
-        return {'ok': ok, 'actions': results,
-                'note': 'Heater off and fan open. Verify on the machine panel -- do not trust this alone.'}
+        self.last_stop = {'at': time.time(), 'before': before, 'ok': ok}
+        return {'ok': ok, 'actions': results, 'before': before,
+                'note': ('Heater off and fan open. Acknowledged is not observed -- verify on the machine '
+                         'panel. The fan STAYS at 100 % until someone sets it back; it was '
+                         f'{before.get("FC")} % before the stop.')}
+
+    # ---- cooling tray -----------------------------------------------------
+
+    def _cooling_note(self, tag: str, value: str | None) -> None:
+        """Start or clear the cooling-tray clock from a frame either side sent."""
+        if value is None:
+            return
+        v = str(value).strip()
+        if (tag == 'EV' and v == '8') or (tag == 'CS' and v == '1'):
+            if self._cool_started is None:
+                self._cool_started = time.time()
+                _log.info('cooling tray clock started (%s %s); off in %.0f s', tag, v, self.cool_auto_off_s)
+        elif (tag == 'CS' and v == '0') or (tag == 'EV' and v == '9'):
+            self._cool_started = None
+
+    def cooling_due(self, now: float | None = None) -> bool:
+        if self._cool_started is None:
+            return False
+        return (now if now is not None else time.time()) - self._cool_started >= self.cool_auto_off_s
+
+    async def cooling_off(self, reason: str = 'auto') -> dict[str, Any]:
+        """Switch the cooling tray off. Bypasses arming: it removes no safety margin
+        (no heat involved), like emergency_stop. The drum fan is turned off too, but
+        only when the burner is idle (AH 0, HP 0) -- mid-roast, FC is the roast's air."""
+        started = self._cool_started
+        actions = []
+        for var, value in (('CS', 0), ('FC', 0)):
+            if var == 'FC' and (self.state.get('AH') == 1 or (self.state.get('HP') or 0) > 0):
+                continue
+            response = await self.link.request(protocol.encode_request(var, value), timeout=2.0, source='bridge')
+            if response is not None:
+                self._ingest(response)
+            actions.append({'var': var, 'value': value, 'acknowledged': response is not None})
+        self._cool_started = None
+        ok = bool(actions) and all(a['acknowledged'] for a in actions)
+        self.last_cool_off = {'at': time.time(), 'reason': reason, 'ok': ok, 'actions': actions,
+                              'cooled_s': round(time.time() - started, 1) if started else None}
+        self.guard.audit('cooling_off', self.last_cool_off)
+        return {'ok': ok, 'actions': actions,
+                'note': 'Cooling tray off. Acknowledged is not observed -- check the tray on the machine.'}
+
+    async def _cooling_watch(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            try:
+                if self.cooling_due():
+                    await self.cooling_off('auto: %.0f s after DROP' % self.cool_auto_off_s)
+            except Exception:  # pragma: no cover - keep the watcher alive
+                _log.exception('cooling watcher')
 
     def slide_to_bean_temp(self) -> dict[str, Any]:
         """Slide Artisan's followed curve later so its target is the beans' temperature now.
@@ -351,7 +435,21 @@ class Bridge:
                 'machine_pid_on': self.state.get('AH'),
                 'serial_number': self.state.get('SN'),
                 'ror_per_min': round(ror, 1) if ror is not None else None,
+                # The machine never reports HS, so this is only what Artisan last SENT
+                # (its START/STOP HEATING button). On Nov 29, 2026, after HS 0 a manual
+                # heater % did not heat; trust ET rising, not heater_pct.
+                'heating_switch_last_sent': (
+                    {'value': self.heating_switch['value'],
+                     'age_s': round(time.time() - self.heating_switch['at'], 1)}
+                    if self.heating_switch else None),
+                'cooling_tray_last': self.state.get('CS'),
+                'cooling_off_in_s': (round(self.cool_auto_off_s - (time.time() - self._cool_started))
+                                     if self._cool_started else None),
+                'last_cooling_off': self.last_cool_off,
             },
+            'last_emergency_stop': (
+                {**self.last_stop, 'age_s': round(time.time() - self.last_stop['at'], 1)}
+                if self.last_stop else None),
             'safety': self.guard.describe(),
             'frame_capture': (self.link._framelog.stats()  # noqa: SLF001
                               if getattr(self.link, '_framelog', None) is not None

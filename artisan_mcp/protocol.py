@@ -65,8 +65,9 @@ WRITABLE: Final[dict[str, tuple[float, float]]] = {
     'HP': (0, 100),    # heater power %
     'FC': (0, 100),    # fan speed %
     'RC': (0, 100),    # drum speed %
-    'TS': (0, 300),    # PID setpoint
+    'TS': (0, 300),    # PID setpoint, in CELSIUS -- Bridge.write converts before checking
     'AH': (0, 1),      # machine PID on/off
+    'CS': (0, 1),      # cooling tray (stirrer + fan for beans after DROP) on/off
 }
 
 _REQUEST_RE: Final[re.Pattern[str]] = re.compile(r'\{\[([A-Za-z_]+)(?:\s+([^\]]*))?\]\}')

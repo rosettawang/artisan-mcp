@@ -104,6 +104,10 @@ def test_safety() -> None:
     # The machine will not report its unit, so a Celsius ceiling cannot be checked
     # against an unlabelled number. Adding heat must fail closed; removing it must not.
     unknown = {'BT': 180.0, 'ET': 200.0, 'HP': 40.0, 'FC': 50.0, '_unit_known': False}
+    check('TS refused while unit unknown', not g.check('TS', 150, unknown).allowed)
+    known_f = dict(hot, _unit_known=True)
+    check('TS in Celsius inside range allowed', g.check('TS', 169.4, known_f).allowed)   # 337 F
+    check('TS above BT ceiling refused', not g.check('TS', 260, known_f).allowed)
     d = g.check('HP', 50, unknown)
     check('heat increase refused when unit unknown', not d.allowed, d.reason)
     check('refusal explains the unit gap', 'unit' in d.reason.lower(), d.reason)
@@ -231,10 +235,57 @@ async def test_integration() -> None:
         await bridge.stop()
 
 
+
+# ---- cooling tray auto-off (owner, Dec 19, 2026) ------------------------
+
+def test_cooling_clock_starts_on_drop_and_clears_on_cs0():
+    import time as _t
+    from artisan_mcp.bridge import Bridge
+    b = Bridge.__new__(Bridge)
+    b._cool_started = None
+    b.cool_auto_off_s = 300.0
+    b._cooling_note('EV', '8')
+    check('cooling 1', bool(b._cool_started is not None))
+    check('cooling 2', bool(not b.cooling_due(b._cool_started + 299)))
+    check('cooling 3', bool(b.cooling_due(b._cool_started + 300)))
+    b._cooling_note('CS', '0')
+    check('cooling 4', bool(b._cool_started is None and not b.cooling_due()))
+    b._cooling_note('CS', '1')
+    check('cooling 5', bool(b._cool_started is not None))
+    b._cooling_note('EV', '9')
+    check('cooling 6', bool(b._cool_started is None))
+
+
+def test_cooling_off_leaves_fan_alone_mid_roast():
+    import asyncio as _a
+    from artisan_mcp.bridge import Bridge
+
+    class Link:
+        def __init__(self): self.sent = []
+        async def request(self, frame, timeout=1.0, source=''):
+            self.sent.append(frame); return None
+
+    class Guard:
+        def audit(self, *a, **k): pass
+
+    b = Bridge.__new__(Bridge)
+    b.link, b.guard, b.state = Link(), Guard(), {'AH': 1, 'HP': 60}
+    b._cool_started, b.last_cool_off = 1.0, None
+    _a.run(b.cooling_off('test'))
+    check('cooling 7', bool(any('CS' in f for f in b.link.sent) and not any('FC' in f for f in b.link.sent)))
+    b.state = {'AH': 0, 'HP': 0}
+    b.link.sent.clear()
+    _a.run(b.cooling_off('test'))
+    check('cooling 8', bool(any('FC' in f for f in b.link.sent)))
+
+
+
 def main() -> int:
     test_protocol()
     test_safety()
     asyncio.run(test_integration())
+    test_cooling_clock_starts_on_drop_and_clears_on_cs0()
+    test_cooling_off_leaves_fan_alone_mid_roast()
     print(f'\n{len(PASSED)} passed, {len(FAILED)} failed')
     if FAILED:
         print('failures:')

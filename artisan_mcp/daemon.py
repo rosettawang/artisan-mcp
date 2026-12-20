@@ -111,6 +111,8 @@ class ControlServer:
                 return await b.probe()
             if op == 'emergency_stop':
                 return await b.emergency_stop()
+            if op == 'cooling_off':
+                return await b.cooling_off('manual')
             if op == 'slide_to_bean_temp':
                 return b.slide_to_bean_temp()
             if op == 'slide_clear':
